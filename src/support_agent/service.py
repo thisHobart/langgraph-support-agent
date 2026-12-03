@@ -115,9 +115,9 @@ class SupportService:
         data_dir: Path | None = None,
         db_path: str | None = None,
     ) -> None:
-        """db_path: SQLite file for conversations, checkpoints and pending approvals. None keeps them in memory."""
+        """db_path: SQLite file for conversations, checkpoints, approvals and default-store refunds."""
         data_dir = data_dir or default_data_dir()
-        self.store = store or Store.load(data_dir / "store.json")
+        self.store = store or Store.load(data_dir / "store.json", refund_db=db_path if db_path else None)
         self.policy = policy or PolicyConfig()
         tools = make_tools(self.store, PolicyBase(data_dir / "policies.md"), self.policy)
 
@@ -139,14 +139,26 @@ class SupportService:
         return self._run({"messages": [HumanMessage(message)]}, customer_id, thread_id)
 
     def history(self, customer_id: str, thread_id: str) -> list[dict]:
+        return self.conversation_state(customer_id, thread_id)["messages"]
+
+    def conversation_state(self, customer_id: str, thread_id: str) -> dict:
         if self.registry.owner(thread_id) != customer_id:
             raise ConversationError("Conversation not found.", 404)
-        messages = self.graph.get_state(self._config(customer_id, thread_id)).values.get("messages", [])
-        return [
+        state = self.graph.get_state(self._config(customer_id, thread_id))
+        messages = [
             {"role": "customer" if isinstance(m, HumanMessage) else "assistant", "text": str(m.content)}
-            for m in messages
+            for m in state.values.get("messages", [])
             if isinstance(m, HumanMessage | AIMessage) and m.content
         ]
+        approval = None
+        if state.interrupts:
+            details = state.interrupts[0].value
+            approval = {key: details[key] for key in ("order_id", "amount", "currency")}
+        return {
+            "messages": messages,
+            "status": "awaiting_approval" if approval else "answered",
+            "approval": approval,
+        }
 
     # ---------- staff side ----------
 

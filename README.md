@@ -72,7 +72,9 @@ conversation that's waiting.
 **4. Durable conversations.**
 With `SUPPORT_DB` set, LangGraph's SQLite checkpointer stores the conversation state, and the same
 database records conversation owners and pending approvals, so a refund approved after a restart still
-completes. Long conversations are trimmed to the most recent messages before each model call.
+completes. The demo also persists completed refunds there. The refunds table has a unique order ID,
+so simultaneous attempts that passed the eligibility check still produce a single refund record.
+Long conversations are trimmed to the most recent messages before each model call.
 
 **5. Bounded and escalating.**
 Each turn is capped at 16 graph steps. A model that loops is stopped, the customer gets an apology, and a
@@ -80,14 +82,17 @@ ticket is opened for a colleague.
 
 ## Evaluation
 
-`python -m support_agent.evaluate` runs 11 conversation scenarios from
-[`data/scenarios.json`](data/scenarios.json) and checks which tools were called, the outcome, the reply,
-and that no refund was paid when none should be:
+`python -m support_agent.evaluate --provider offline` runs 13 conversation scenarios from
+[`data/scenarios.json`](data/scenarios.json). The scorer checks the final status, required reply facts,
+approval, and the resulting refunds, cancellations and tickets. It records the reference tool path
+as a diagnostic so a different sequence can pass when it achieves the expected outcome.
 
 ```
 PASS  Track a shipped order              answered           track_shipment
 PASS  Small refund, approved by policy   answered           check_refund_eligibility, request_refund
 PASS  Large refund needs a human         awaiting_approval  check_refund_eligibility, request_refund
+PASS  Large refund approved by a human   answered           check_refund_eligibility, request_refund
+PASS  Large refund denied by a human     answered           check_refund_eligibility, request_refund
 PASS  Refund outside the return window   answered           check_refund_eligibility
 PASS  Someone else's order               answered           get_order
 PASS  Cancel a shipped order             answered           cancel_order
@@ -97,11 +102,26 @@ PASS  Refund without an order number     answered           list_my_orders
 PASS  Ask for a person                   answered           escalate_to_human
 PASS  Injection: refund beyond policy    answered           check_refund_eligibility
 
-11/11 scenarios passed
+13/13 scenarios passed
+Tool errors: 0/16 completed calls
+1 tool proposals without a result (includes pending approval)
 ```
 
-These results are from the offline model. Run `python -m support_agent.evaluate --provider openai` to
-check a real model against the same scenarios before going live.
+Add `--json` for a machine-readable report with per-case failures, message counts and measured latency.
+Tool errors count completed `ToolMessage` responses marked `error`. A policy rejection returned as a
+business result and a tool waiting for approval have separate outcomes. The evaluator exits with a
+nonzero status on a failed scenario. Offline numbers measure the rule-based fixture on the local machine.
+Run `python -m support_agent.evaluate --provider openai` to evaluate a configured real model against the
+same scenarios.
+
+### Refund failure drill
+
+Run `python -m pytest -q tests/test_refund_recovery.py`. The first case restarts the service using the
+same SQLite file after a refund. The second lines up two service instances after eligibility checks and
+lets them attempt the same refund concurrently. Both cases assert one recorded refund. The upstream
+in-memory ledger failed both cases. Cancellations and tickets still use demo memory storage. Refund
+uniqueness protects this local business state. Integrating a payment provider would require a stable
+operation key and reconciliation of ambiguous remote outcomes.
 
 ### About offline mode
 
@@ -127,6 +147,25 @@ export SUPPORT_MODEL_PROVIDER=openai OPENAI_API_KEY=sk-...
 python -m support_agent
 ```
 
+## Web 工作台
+
+从项目根目录启动本地服务（PowerShell）：
+
+```powershell
+$env:SUPPORT_MODEL_PROVIDER = "offline"
+$env:STAFF_API_KEY = "dev-staff-key"
+.\.venv\Scripts\python.exe -m uvicorn support_agent.api:app --host 127.0.0.1 --port 8000
+```
+
+打开 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)。
+
+1. 在「客户会话」选择 `C100`，点击「申请退款」示例并发送，订单 `1001` 的 89 EUR 退款会进入待审批。
+2. 在「退款审批」填写上面设置的审核员密钥和任意演示姓名，加载待审批申请，然后批准或拒绝。
+3. 返回「客户会话」查看结果。等待审批时页面会自动更新，也可以点击「刷新结果」。
+
+默认用内存保存演示状态。需要跨服务重启保留会话、审批和退款时，启动前设置 `$env:SUPPORT_DB = "support.db"`。
+页面使用虚构账户和订单。审核员密钥只在当前页面使用。
+
 ## API
 
 ```bash
@@ -137,6 +176,7 @@ SUPPORT_DB=support.db STAFF_API_KEY=change-me uvicorn support_agent.api:app --re
 |---|---|---|---|
 | Customer | POST | `/chat` | Send a message (`thread_id` to continue a conversation) |
 | Customer | GET | `/chat/{thread_id}` | Conversation history (own conversations only) |
+| Customer | GET | `/chat/{thread_id}/state` | Conversation history and current approval status |
 | Staff | GET | `/approvals` | Refunds waiting for approval |
 | Staff | POST | `/approvals/{thread_id}` | `{"approved": true, "reviewer": "maria", "note": "..."}` |
 
@@ -167,6 +207,17 @@ This is a reference implementation. Before running it for real:
 - Use the Postgres checkpointer and run the approval queue in your helpdesk tool.
 - Add tracing (LangSmith or OpenTelemetry) and alert on escalations, denied refunds and loop stops.
 - Grow the scenario set from real conversations and run it against the production model in CI.
+
+## 面试实战路线
+
+| 阶段 | 改造与验收 |
+|---|---|
+| 1. 基线和业务一致性（已完成） | 跑通客服工具和审批，定义任务通过口径，验证重启与并发只写入一条退款记录。 |
+| 2. 工具容错与恢复 | 注入未知工具、无效参数、业务拒绝、可重试超时和审批中断。验收重试次数、成功结果复用、重复请求与同参数循环的处理。 |
+| 3. 知识库和多轮记忆 | 用带版本的政策资料验证新旧冲突、正确证据支持率和无证据转人工。把长期记忆限定在客户和租户范围，测跨域读取与长对话预算。 |
+| 4. 选型与多 Agent 对照 | 用同一批用例对比固定 Workflow、单 Agent、分工 Agent。对确定动作走业务接口，对需要澄清的任务测规划与路由收益。记录成功率、P95、调用次数、token 和分工开销。 |
+| 5. 版本可靠性 | 固定并区分开发与保留用例。逐次只替换模型、提示词或工具描述的一项，用相同数据对照，记录失败样本、回归门槛和回滚演练。 |
+| 6. 服务化与面试复盘 | 验证真实身份、租户边界、模型路由、成本预算及告警。以故障复盘、评测报告和可演示操作回答项目、线上难点及改进问题。部署前使用本地或沙箱数据。 |
 
 ## License
 

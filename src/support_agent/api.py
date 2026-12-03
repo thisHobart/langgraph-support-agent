@@ -14,12 +14,17 @@ Run: uvicorn support_agent.api:app --reload
 import hmac
 import os
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from support_agent.service import ConversationError, SupportService
+
+WEB_DIR = Path(__file__).with_name("web")
 
 
 class ChatRequest(BaseModel):
@@ -37,6 +42,7 @@ def create_app(service: SupportService | None = None, staff_key: str | None = No
     service = service or SupportService(db_path=os.getenv("SUPPORT_DB"))
     staff_key = staff_key or os.getenv("STAFF_API_KEY", "dev-staff-key")
     app = FastAPI(title="Support agent API", version="0.1.0")
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
     def customer(x_customer_id: Annotated[str, Header()]) -> str:
         return x_customer_id
@@ -51,6 +57,10 @@ def create_app(service: SupportService | None = None, staff_key: str | None = No
         except ConversationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    @app.get("/", include_in_schema=False)
+    def workbench() -> FileResponse:
+        return FileResponse(WEB_DIR / "index.html")
+
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok"}
@@ -63,6 +73,13 @@ def create_app(service: SupportService | None = None, staff_key: str | None = No
     def history(thread_id: str, customer_id: Annotated[str, Depends(customer)]) -> list[dict]:
         try:
             return service.history(customer_id, thread_id)
+        except ConversationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.get("/chat/{thread_id}/state")
+    def conversation_state(thread_id: str, customer_id: Annotated[str, Depends(customer)]) -> dict:
+        try:
+            return service.conversation_state(customer_id, thread_id)
         except ConversationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 

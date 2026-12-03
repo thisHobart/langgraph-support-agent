@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>售后工作台 · Nordwind</title>
+    <link rel="stylesheet" href="/static/styles.css">
+    <script defer src="/static/app.js"></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <div><strong>Nordwind</strong><span>售后工作台</span></div>
+      </div>
+      <nav role="tablist" aria-label="工作区" aria-orientation="vertical" class="tabs">
+        <button id="customer-tab" type="button" role="tab" aria-selected="true" aria-controls="customer-panel">
+          客户会话
+        </button>
+        <button id="staff-tab" type="button" role="tab" aria-selected="false" aria-controls="staff-panel" tabindex="-1">
+          退款审批
+        </button>
+      </nav>
+      <div class="sidebar-footer"><span class="demo-dot"></span> 本地演示环境</div>
+    </aside>
+    <main class="workspace">
+      <section id="customer-panel" role="tabpanel" aria-labelledby="customer-tab">
+        <header class="page-header">
+          <div>
+            <h1>客户会话</h1>
+            <p>查订单、申请退款，并跟进处理结果。</p>
+          </div>
+          <label class="identity">演示客户
+            <select id="customer">
+              <option value="C100">Lena Fischer · C100</option>
+              <option value="C200">Tom Berg · C200</option>
+            </select>
+          </label>
+        </header>
+        <div class="customer-layout">
+          <article class="card chat">
+            <header class="card-header">
+              <div>
+                <h2>与售后助手对话</h2>
+                <span id="conversation-status" class="status" data-state="idle" role="status">新会话</span>
+              </div>
+              <div class="actions">
+                <button id="refresh-chat" class="button subtle" type="button" disabled>刷新结果</button>
+                <button id="new-chat" class="button subtle" type="button" disabled>新建会话</button>
+              </div>
+            </header>
+            <div class="chat-body" id="chat-body">
+              <div id="empty-chat" class="empty">
+                <span class="empty-mark" aria-hidden="true">N</span>
+                <p>你好，需要什么售后帮助？</p>
+                <small>发一条消息，或者从示例开始。</small>
+              </div>
+              <ol id="messages" class="messages" aria-label="会话消息" aria-live="polite" hidden></ol>
+            </div>
+            <div id="approval-banner" class="approval-banner" role="status" hidden></div>
+            <form id="chat-form" class="composer">
+              <label for="message" class="sr-only">消息内容</label>
+              <textarea id="message" rows="2" maxlength="2000" placeholder="输入订单号和你的问题…" required></textarea>
+              <div class="composer-footer">
+                <small id="chat-error" class="error" role="alert" hidden></small>
+                <button id="send" class="button primary" type="submit">发送消息</button>
+              </div>
+            </form>
+          </article>
+          <aside class="card examples">
+            <h2>试试这些问题</h2>
+            <p>离线演示使用英文示例，点击后可编辑。</p>
+            <div class="sample-list">
+              <button class="sample" id="refund-example" type="button">
+                <strong>申请退款</strong><small id="refund-example-detail">订单 #1001 · 需人工审批</small>
+              </button>
+              <button class="sample" id="order-example" type="button">
+                <strong>查询物流</strong><small id="order-example-detail">订单 #1002</small>
+              </button>
+              <button class="sample" id="policy-example" type="button">
+                <strong>询问保修政策</strong><small>查看电动自行车的保修期限</small>
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="staff-panel" role="tabpanel" aria-labelledby="staff-tab" hidden>
+        <header class="page-header">
+          <div>
+            <h1>退款审批</h1>
+            <p>查看待处理退款，提交批准或拒绝决定。</p>
+          </div>
+        </header>
+        <form id="staff-form" class="card staff-form">
+          <label>审核员密钥<input id="staff-key" type="password" placeholder="输入审核员密钥" required></label>
+          <label>审核员姓名<input id="reviewer" type="text" maxlength="100" placeholder="输入姓名" required></label>
+          <button id="load-queue" type="submit" class="button primary">加载待审批</button>
+        </form>
+        <p id="staff-error" class="feedback error" role="alert" hidden></p>
+        <div id="staff-result" class="feedback success" role="status" hidden></div>
+        <section class="queue" aria-labelledby="queue-title">
+          <div class="queue-header">
+            <h2 id="queue-title">待审批申请</h2><span id="queue-count" class="status" hidden></span>
+          </div>
+          <div id="queue-empty" class="card queue-empty">填写审核员信息后加载待审批申请。</div>
+          <div id="queue-list" class="queue-list"></div>
+        </section>
+      </section>
+    </main>
+  </body>
+</html>
