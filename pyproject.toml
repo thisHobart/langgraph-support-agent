@@ -5,13 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "support-agent"
 version = "0.1.0"
-description = "Customer support agent with LangGraph: scoped tools, code-enforced policy, human approval for refunds."
+description = "Customer support agent with a bounded tool loop and transactional refund approval."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
-    "langgraph>=1.2,<2",
-    "langgraph-checkpoint-sqlite>=3",
     "langchain-core>=1.6,<2",
     "pydantic>=2.7,<3",
     "fastapi>=0.115",

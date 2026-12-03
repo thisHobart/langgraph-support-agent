@@ -3,7 +3,7 @@
 It recognises a few intents (track, refund, cancel, list orders, policies, ask for a person), calls the
 same tools a real model would, and turns tool results into short replies. It has no real language
 understanding: use OpenAI or Azure OpenAI for real conversations. The tools, policy checks, approvals
-and checkpointing are the same code in both modes.
+and conversation persistence are the same code in both modes.
 """
 
 from __future__ import annotations

@@ -1,7 +1,8 @@
 import pytest
 from conftest import ScriptedToolModel, call
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
+from support_agent.agent_loop import MAX_STEPS_PER_TURN
 from support_agent.service import ConversationError, SupportService
 
 
@@ -126,3 +127,23 @@ def test_a_looping_model_is_stopped_and_escalated():
 
     assert "passed it to a colleague" in result.reply
     assert service.store.tickets
+    trace = service.conversation_messages("C100", result.thread_id)
+    model_calls = sum(isinstance(message, AIMessage) and bool(message.tool_calls) for message in trace)
+    assert model_calls + len(result.tools_used) == MAX_STEPS_PER_TURN
+    assert service.history("C100", result.thread_id)[-1]["text"] == result.reply
+
+
+def test_unknown_tool_and_invalid_arguments_return_feedback_to_the_model():
+    service = scripted(
+        call("missing_tool"),
+        call("track_shipment"),
+        call("track_shipment", order_id="1002"),
+        AIMessage("The order is on its way."),
+    )
+    result = service.chat("C100", "Where is order 1002?")
+    trace = service.conversation_messages("C100", result.thread_id)
+    tool_results = [message for message in trace if isinstance(message, ToolMessage)]
+
+    assert [message.status for message in tool_results] == ["error", "error", "success"]
+    assert "TRK-88213" in tool_results[-1].content
+    assert result.reply == "The order is on its way."

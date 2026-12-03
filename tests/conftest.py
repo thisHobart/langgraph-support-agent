@@ -31,8 +31,7 @@ class ScriptedToolModel(BaseChatModel):
     ) -> ChatResult:
         template = self.replies[min(self.position, len(self.replies) - 1)]
         self.position += 1
-        # A fresh message with unique tool-call ids each time, like a real model. Reusing one message object
-        # would make LangGraph's message reducer treat it as an update to the earlier message.
+        # A real provider gives each call its own correlation ID.
         calls = [{**c, "id": f"{c['id']}_{self.position}"} for c in template.tool_calls]
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=template.content, tool_calls=calls))])
 

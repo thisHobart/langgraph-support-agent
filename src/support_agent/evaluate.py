@@ -34,8 +34,12 @@ def run_scenarios(provider: str | None = None) -> list[dict]:
             if first.status == "awaiting_approval":
                 result = service.resolve_approval(first.thread_id, scenario["review_approved"], reviewer="evaluator")
         elapsed_ms = round((perf_counter() - start) * 1000, 2)
-        messages = service.graph.get_state(service._config(customer, result.thread_id)).values.get("messages", [])
-        model_messages = [message for message in messages if isinstance(message, AIMessage)]
+        messages = service.conversation_messages(customer, result.thread_id)
+        model_messages = [
+            message
+            for message in messages
+            if isinstance(message, AIMessage) and message.response_metadata.get("origin") != "business"
+        ]
         calls = [call for message in model_messages for call in message.tool_calls]
         tool_results = [message for message in messages if isinstance(message, ToolMessage)]
         tools_used = [call["name"] for call in calls]

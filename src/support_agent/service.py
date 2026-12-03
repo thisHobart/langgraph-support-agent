@@ -1,30 +1,23 @@
-"""Runs conversations, enforces conversation ownership and manages refund approvals."""
+"""Customer conversations and staff decisions for the support application."""
 
 from __future__ import annotations
 
 import json
-import sqlite3
-import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage
-from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.errors import GraphRecursionError
-from langgraph.types import Command
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
-from support_agent.graph import build_graph
+from support_agent.agent_loop import AgentLoop, ProposedAction
+from support_agent.conversation_store import Conversation, ConversationStore
 from support_agent.models import get_model
 from support_agent.policies_kb import PolicyBase
-from support_agent.policy import PolicyConfig
+from support_agent.policy import PolicyConfig, can_cancel
+from support_agent.refunds import Outcome, RefundWorkflow, ReviewRequired
 from support_agent.store import Store
-from support_agent.tools import make_tools
-
-MAX_STEPS_PER_TURN = 16  # model + tool steps; stops a confused model from looping forever
+from support_agent.tools import CancelRequest, RefundRequest, make_tools
 
 
 def default_data_dir() -> Path:
@@ -34,64 +27,7 @@ def default_data_dir() -> Path:
     raise FileNotFoundError("data/store.json not found")
 
 
-class ConversationRegistry:
-    """Which customer owns each conversation, and which refunds are waiting for approval.
-
-    Stored in SQLite next to LangGraph's checkpoints, so a pending approval survives a restart.
-    """
-
-    def __init__(self, connection: sqlite3.Connection) -> None:
-        self._db = connection
-        self._lock = threading.Lock()
-        with self._lock, self._db:
-            self._db.execute(
-                "CREATE TABLE IF NOT EXISTS conversations (thread_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL)"
-            )
-            self._db.execute(
-                "CREATE TABLE IF NOT EXISTS pending_approvals (thread_id TEXT PRIMARY KEY, details TEXT NOT NULL)"
-            )
-
-    def claim(self, thread_id: str, customer_id: str) -> str:
-        """Records the owner of a new conversation and returns the owner (which may be someone else)."""
-        with self._lock, self._db:
-            self._db.execute("INSERT OR IGNORE INTO conversations VALUES (?, ?)", (thread_id, customer_id))
-            return self._db.execute(
-                "SELECT customer_id FROM conversations WHERE thread_id = ?", (thread_id,)
-            ).fetchone()[0]
-
-    def owner(self, thread_id: str) -> str | None:
-        with self._lock:
-            row = self._db.execute("SELECT customer_id FROM conversations WHERE thread_id = ?", (thread_id,)).fetchone()
-        return row[0] if row else None
-
-    def add_pending(self, thread_id: str, details: dict) -> None:
-        with self._lock, self._db:
-            self._db.execute("INSERT OR REPLACE INTO pending_approvals VALUES (?, ?)", (thread_id, json.dumps(details)))
-
-    def is_pending(self, thread_id: str) -> bool:
-        with self._lock:
-            return (
-                self._db.execute("SELECT 1 FROM pending_approvals WHERE thread_id = ?", (thread_id,)).fetchone()
-                is not None
-            )
-
-    def take_pending(self, thread_id: str) -> dict | None:
-        """Removes and returns a pending approval, so two reviewers can't both resolve it."""
-        with self._lock, self._db:
-            row = self._db.execute("SELECT details FROM pending_approvals WHERE thread_id = ?", (thread_id,)).fetchone()
-            if row:
-                self._db.execute("DELETE FROM pending_approvals WHERE thread_id = ?", (thread_id,))
-        return json.loads(row[0]) if row else None
-
-    def all_pending(self) -> list[dict]:
-        with self._lock:
-            rows = self._db.execute("SELECT thread_id, details FROM pending_approvals ORDER BY rowid").fetchall()
-        return [{"thread_id": t, **json.loads(d)} for t, d in rows]
-
-
 class ConversationError(Exception):
-    """The request doesn't fit the conversation (wrong customer, waiting for approval, unknown thread)."""
-
     def __init__(self, message: str, status_code: int) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -100,7 +36,7 @@ class ConversationError(Exception):
 @dataclass
 class ChatResult:
     thread_id: str
-    status: str  # answered | awaiting_approval
+    status: str
     reply: str
     tools_used: list[str] = field(default_factory=list)
     approval: dict | None = None
@@ -115,44 +51,65 @@ class SupportService:
         data_dir: Path | None = None,
         db_path: str | None = None,
     ) -> None:
-        """db_path: SQLite file for conversations, checkpoints, approvals and default-store refunds."""
         data_dir = data_dir or default_data_dir()
-        self.store = store or Store.load(data_dir / "store.json", refund_db=db_path if db_path else None)
+        if store is not None and db_path not in {None, store.db_path}:
+            raise ValueError("The supplied store must use the same database as the support service.")
+        self.store = store or Store.load(data_dir / "store.json", refund_db=db_path)
         self.policy = policy or PolicyConfig()
+        self.conversations = ConversationStore(self.store)
+        self.refunds = RefundWorkflow(self.store, self.policy)
         tools = make_tools(self.store, PolicyBase(data_dir / "policies.md"), self.policy)
-
-        connection = sqlite3.connect(db_path or ":memory:", check_same_thread=False)
-        checkpointer: BaseCheckpointSaver = SqliteSaver(connection) if db_path else InMemorySaver()
-        self.registry = ConversationRegistry(connection)
-        self.graph = build_graph(model or get_model(), tools, self.store.customers, checkpointer)
-
-    # ---------- customer side ----------
+        self.agent = AgentLoop(model or get_model(), tools)
 
     def chat(self, customer_id: str, message: str, thread_id: str | None = None) -> ChatResult:
-        if customer_id not in self.store.customers:
+        customer = self.store.customers.get(customer_id)
+        if customer is None:
             raise ConversationError("Unknown customer.", 401)
         thread_id = thread_id or uuid.uuid4().hex
-        if self.registry.claim(thread_id, customer_id) != customer_id:
-            raise ConversationError("Conversation not found.", 404)  # don't reveal that it exists
-        if self.registry.is_pending(thread_id):
+        conversation = self._owned(self.conversations.open(thread_id, customer_id), customer_id)
+        if conversation.approval is not None:
             raise ConversationError("A refund in this conversation is waiting for approval.", 409)
-        return self._run({"messages": [HumanMessage(message)]}, customer_id, thread_id)
+
+        turn = self.agent.run(conversation.messages, message, customer_id, customer["name"])
+        with self.store.transaction() as db:
+            current = self._owned(self.conversations.read(thread_id), customer_id)
+            if current.revision != conversation.revision:
+                raise ConversationError("The conversation changed. Refresh it and try again.", 409)
+
+            if turn.action is None:
+                result = ChatResult(thread_id, "answered", turn.reply, turn.tools_used)
+            else:
+                outcome = self._execute(customer_id, turn.action, thread_id)
+                if isinstance(outcome, ReviewRequired):
+                    details = outcome.details
+                    self.conversations.add_review(db, thread_id, turn.action.call_id, details)
+                    reply = (
+                        f"I've asked a colleague to approve a refund of {details['amount']} {details['currency']} "
+                        f"for order {details['order_id']}. You'll get an answer here shortly."
+                    )
+                    result = ChatResult(thread_id, "awaiting_approval", reply, turn.tools_used, details)
+                else:
+                    turn.messages.extend(self._outcome_messages(turn.action.name, turn.action.call_id, outcome))
+                    result = ChatResult(thread_id, "answered", outcome.reply, turn.tools_used)
+            self.conversations.append(db, current, turn.messages)
+        return result
+
+    def conversation_messages(self, customer_id: str, thread_id: str) -> list[BaseMessage]:
+        return self._owned(self.conversations.read(thread_id), customer_id).messages
 
     def history(self, customer_id: str, thread_id: str) -> list[dict]:
         return self.conversation_state(customer_id, thread_id)["messages"]
 
     def conversation_state(self, customer_id: str, thread_id: str) -> dict:
-        if self.registry.owner(thread_id) != customer_id:
-            raise ConversationError("Conversation not found.", 404)
-        state = self.graph.get_state(self._config(customer_id, thread_id))
+        conversation = self._owned(self.conversations.read(thread_id), customer_id)
         messages = [
-            {"role": "customer" if isinstance(m, HumanMessage) else "assistant", "text": str(m.content)}
-            for m in state.values.get("messages", [])
-            if isinstance(m, HumanMessage | AIMessage) and m.content
+            {"role": "customer" if isinstance(m, HumanMessage) else "assistant", "text": m.text}
+            for m in conversation.messages
+            if isinstance(m, HumanMessage | AIMessage) and m.text
         ]
         approval = None
-        if state.interrupts:
-            details = state.interrupts[0].value
+        if conversation.approval is not None:
+            details = conversation.approval.details
             approval = {key: details[key] for key in ("order_id", "amount", "currency")}
         return {
             "messages": messages,
@@ -160,52 +117,70 @@ class SupportService:
             "approval": approval,
         }
 
-    # ---------- staff side ----------
-
     def pending_approvals(self) -> list[dict]:
-        return self.registry.all_pending()
+        return self.conversations.pending_reviews()
 
     def resolve_approval(self, thread_id: str, approved: bool, reviewer: str, note: str | None = None) -> ChatResult:
-        details = self.registry.take_pending(thread_id)
-        if details is None:
-            raise ConversationError("No refund is waiting for approval in this conversation.", 404)
-        decision = {"approved": approved, "reviewer": reviewer, "note": note}
-        return self._run(Command(resume=decision), details["customer_id"], thread_id)
+        original = self.conversations.read(thread_id)
+        if original is None or original.approval is None:
+            raise self._review_missing()
+        with self.store.transaction() as db:
+            current = self.conversations.read(thread_id)
+            if current is None or current.approval is None or current.approval.id != original.approval.id:
+                raise self._review_missing()
+            approval = current.approval
+            decision = {"approved": approved, "reviewer": reviewer.strip() or "reviewer", "note": note}
+            outcome = self.refunds.decide(current.customer_id, approval.details, **decision)
+            if not self.conversations.finish_review(db, approval, decision, outcome.receipt):
+                raise self._review_missing()
+            self.conversations.append(db, current, self._outcome_messages("request_refund", approval.call_id, outcome))
+        return ChatResult(thread_id, "answered", outcome.reply)
 
-    # ---------- internals ----------
+    def _execute(self, customer_id: str, action: ProposedAction, thread_id: str) -> Outcome | ReviewRequired:
+        request = action.request
+        if isinstance(request, RefundRequest):
+            return self.refunds.start(customer_id, request)
+        if isinstance(request, CancelRequest):
+            order = self.store.order_for(customer_id, request.order_id)
+            if order is None:
+                reason = f"No order {request.order_id} was found on this customer's account."
+                return Outcome(reason, {"status": "rejected", "reason": reason})
+            allowed, reason = can_cancel(order)
+            if not allowed:
+                return Outcome(
+                    f"I couldn't cancel order {order.id}: {reason}", {"status": "rejected", "reason": reason}
+                )
+            self.store.cancel(order)
+            note = "Payment will be released within 3 working days."
+            return Outcome(
+                f"Order {order.id} ({order.item}) is cancelled. {note}",
+                {"status": "cancelled", "order_id": order.id, "item": order.item, "note": note},
+            )
+        summary = request.summary if action.call_id else f"Agent loop limit reached in conversation {thread_id}"
+        ticket = self.store.open_ticket(customer_id, summary)
+        note = "A colleague will reply by email within one working day."
+        reply = f"I've passed this to a colleague (ticket {ticket}). {note}"
+        if action.call_id is None:
+            reply = f"Sorry, I'm having trouble with this one. I've passed it to a colleague (ticket {ticket})."
+        return Outcome(
+            reply,
+            {"status": "escalated", "ticket_id": ticket, "note": note},
+        )
 
     @staticmethod
-    def _config(customer_id: str, thread_id: str) -> dict:
-        return {
-            "configurable": {"thread_id": thread_id, "customer_id": customer_id},
-            "recursion_limit": MAX_STEPS_PER_TURN,
-        }
+    def _owned(conversation: Conversation | None, customer_id: str) -> Conversation:
+        if conversation is None or conversation.customer_id != customer_id:
+            raise ConversationError("Conversation not found.", 404)
+        return conversation
 
-    def _run(self, graph_input, customer_id: str, thread_id: str) -> ChatResult:
-        config = self._config(customer_id, thread_id)
-        before = len(self.graph.get_state(config).values.get("messages", []))
-        try:
-            self.graph.invoke(graph_input, config)
-        except GraphRecursionError:
-            ticket = self.store.open_ticket(customer_id, f"Agent loop limit reached in conversation {thread_id}")
-            return ChatResult(
-                thread_id,
-                "answered",
-                f"Sorry, I'm having trouble with this one. I've passed it to a colleague (ticket {ticket}).",
-            )
+    @staticmethod
+    def _review_missing() -> ConversationError:
+        return ConversationError("No refund is waiting for approval in this conversation.", 404)
 
-        state = self.graph.get_state(config)
-        new_messages = state.values.get("messages", [])[before:]
-        tools_used = [call["name"] for m in new_messages if isinstance(m, AIMessage) for call in m.tool_calls]
-
-        if state.interrupts:
-            details = state.interrupts[0].value
-            self.registry.add_pending(thread_id, details)
-            reply = (
-                f"I've asked a colleague to approve a refund of {details['amount']} {details['currency']} "
-                f"for order {details['order_id']}. You'll get an answer here shortly."
-            )
-            return ChatResult(thread_id, "awaiting_approval", reply, tools_used, details)
-
-        last_ai = next((m for m in reversed(new_messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
-        return ChatResult(thread_id, "answered", str(last_ai.content) if last_ai else "", tools_used)
+    @staticmethod
+    def _outcome_messages(name: str, call_id: str | None, outcome: Outcome) -> list[BaseMessage]:
+        messages: list[BaseMessage] = []
+        if call_id is not None:
+            messages.append(ToolMessage(name=name, tool_call_id=call_id, content=json.dumps(outcome.receipt)))
+        messages.append(AIMessage(outcome.reply, response_metadata={"origin": "business"}))
+        return messages

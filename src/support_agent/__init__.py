@@ -1,4 +1,4 @@
-"""Customer support agent built with LangGraph: tools, code-enforced policy and human approval."""
+"""Customer support agent with scoped tools, policy checks and transactional refund review."""
 
 from support_agent.service import SupportService
 

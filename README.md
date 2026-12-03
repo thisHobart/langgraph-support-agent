@@ -1,20 +1,18 @@
-# Customer Support Agent with LangGraph
+# Customer Support Agent
 
 [![ci](https://github.com/nitanandsinghupw/langgraph-support-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/nitanandsinghupw/langgraph-support-agent/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
-![LangGraph](https://img.shields.io/badge/LangGraph-1.2-1C3C3C)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-A reference implementation of an AI support agent that's safe to connect to real systems. It looks up
-orders, tracks shipments, cancels orders and issues refunds through tools, but **the model never decides
-what's allowed**:
+This demo uses a Python agent loop to look up orders, track shipments and propose support actions.
+Business code applies policy and commits simulated refunds, cancellations and tickets.
 
 - **The customer comes from the login, not the chat.** Tools read the customer id from the run's config,
   so no message can make the agent open someone else's order.
 - **Business rules live in code.** The return window, refund limits and one-refund-per-order are enforced
   by the tools. The model can ask; the policy decides.
-- **Refunds above 50 EUR wait for a human.** The graph pauses with LangGraph's `interrupt()`, a colleague
-  approves or declines, and the conversation continues where it stopped, even after a restart.
+- **Refunds above 50 EUR wait for a human.** A pending review persists in SQLite. Staff can decide it after
+  a restart and the customer can read the outcome in the original conversation.
 
 ```
 you > Where is my order 1002?
@@ -36,24 +34,20 @@ The shop, customers and orders are fictional: see [`data/store.json`](data/store
 ```mermaid
 flowchart LR
     C[Customer<br/>authenticated] -->|message| API[FastAPI /chat]
-    API -->|thread_id + customer_id in config| G
-    subgraph G [LangGraph]
-        A[Agent<br/>LLM with tools] -->|tool calls| T[Tools]
-        T --> A
+    API -->|thread_id + customer_id| G
+    subgraph G [Python agent loop]
+        A[Model] -->|tool calls| T[Read or propose an action]
+        T -->|observations| A
     end
-    T --> P{Policy<br/>in code}
-    P -->|allowed, up to 50 EUR| S[(Orders / refunds)]
-    P -->|refund over 50 EUR| I[[interrupt: approval]]
-    I --> Q[Approval queue]
-    R[Staff reviewer] -->|approve / decline| Q
-    Q -->|Command resume| T
-    G <--> CP[(SQLite checkpoints)]
+    T -->|action proposal| P[Business rules and refund transitions]
+    R[Staff reviewer] -->|approve / decline| P
+    P --> S[(SQLite: approvals, refunds, and conversation)]
 ```
 
 ## Design decisions
 
 **1. Identity travels outside the conversation.**
-Every tool takes a `RunnableConfig`, which LangChain hides from the model's tool schema, and reads
+Customer-scoped tools take a `RunnableConfig`, which LangChain Core hides from the tool schema, and read
 `customer_id` from it. The model sees tools like `get_order(order_id)` with no way to name a customer.
 Another customer's order simply returns "not found", which also avoids confirming that it exists.
 
@@ -63,22 +57,21 @@ delivery, at most the amount paid, one refund per order, cancellation only befor
 include a scripted model that deliberately calls `request_refund` for another customer's order, an order
 outside the window and more than was paid, and every attempt is refused.
 
-**3. Human approval with `interrupt()`.**
-`request_refund` pauses the graph for refunds above the threshold. The code before the interrupt has no
-side effects (it runs again on resume), and eligibility is checked again after approval in case the order
-changed while it was waiting. Each approval can be resolved once, and customers can't send messages into a
-conversation that's waiting.
+**3. Refund transitions and receipts.**
+An eligible request above the threshold creates a pending review. A staff decision moves it to refunded,
+denied, or rejected. Approval rechecks eligibility against the current order and refund ledger. One SQLite
+transaction records the decision, refund if applicable, and receipt in the customer history. The review
+update requires a pending row, and a unique order constraint prevents duplicate refunds.
 
 **4. Durable conversations.**
-With `SUPPORT_DB` set, LangGraph's SQLite checkpointer stores the conversation state, and the same
-database records conversation owners and pending approvals, so a refund approved after a restart still
-completes. The demo also persists completed refunds there. The refunds table has a unique order ID,
-so simultaneous attempts that passed the eligibility check still produce a single refund record.
-Long conversations are trimmed to the most recent messages before each model call.
+With `SUPPORT_DB` set, SQLite stores customer ownership, messages, approvals and simulated business
+updates. Model calls run outside write transactions. A conversation revision check prevents overlapping
+turns from committing against the same history. A pending review blocks new messages in its thread.
 
 **5. Bounded and escalating.**
-Each turn is capped at 16 graph steps. A model that loops is stopped, the customer gets an apology, and a
-ticket is opened for a colleague.
+Each turn is capped at 16 model and tool execution steps, with at most 40 recent messages supplied per
+model call. A valid write proposal ends the turn. The server records a receipt from the business result
+without a second model call. A looping model is stopped and the service opens a handoff ticket.
 
 ## Evaluation
 
@@ -116,19 +109,24 @@ same scenarios.
 
 ### Refund failure drill
 
-Run `python -m pytest -q tests/test_refund_recovery.py`. The first case restarts the service using the
-same SQLite file after a refund. The second lines up two service instances after eligibility checks and
-lets them attempt the same refund concurrently. Both cases assert one recorded refund. The upstream
-in-memory ledger failed both cases. Cancellations and tickets still use demo memory storage. Refund
-uniqueness protects this local business state. Integrating a payment provider would require a stable
-operation key and reconciliation of ambiguous remote outcomes.
+Run `python -m pytest -q tests/test_refund_recovery.py`. These tests cover overlapping refund attempts,
+competing reviewers and a subprocess that exits just before or after the approval transaction commits.
+Before commit, the approval stays pending and can be retried. After commit, the customer can recover the
+receipt from the same conversation, and another review request cannot create a second refund.
+
+### LangGraph baseline
+
+The original workbench, API and tests are available at `codex/langgraph-baseline` (`b0d19bd`).
+Check it out in a separate worktree with its own environment and demo database to compare the same 13
+offline scenarios. Use a fresh database for the custom agent, such as `support-custom.db`. An existing
+LangGraph database is rejected at startup. The demo performs local SQLite writes for refunds.
 
 ### About offline mode
 
 `OfflineSupportModel` is a rule-based stand-in for a tool-calling LLM: it recognises a handful of intents,
 calls the same tools, and turns their results into short replies. It lets everything run with no API key,
 but it doesn't understand language. With a real model, the agent handles free-form questions; the tools,
-policy, approvals, checkpointing and API are identical.
+policy, approval transitions and API are identical.
 
 ## Run it
 
@@ -163,13 +161,13 @@ $env:STAFF_API_KEY = "dev-staff-key"
 2. 在「退款审批」填写上面设置的审核员密钥和任意演示姓名，加载待审批申请，然后批准或拒绝。
 3. 返回「客户会话」查看结果。等待审批时页面会自动更新，也可以点击「刷新结果」。
 
-默认用内存保存演示状态。需要跨服务重启保留会话、审批和退款时，启动前设置 `$env:SUPPORT_DB = "support.db"`。
+默认用内存保存演示状态。需要跨服务重启保留会话、审批和退款时，启动前设置 `$env:SUPPORT_DB = "support-custom.db"`。
 页面使用虚构账户和订单。审核员密钥只在当前页面使用。
 
 ## API
 
 ```bash
-SUPPORT_DB=support.db STAFF_API_KEY=change-me uvicorn support_agent.api:app --reload
+SUPPORT_DB=support-custom.db STAFF_API_KEY=change-me uvicorn support_agent.api:app --reload
 ```
 
 | Who | Method | Route | Purpose |
@@ -187,14 +185,16 @@ for real authentication: replace them with your session or JWT validation and st
 
 ```
 src/support_agent/
-  graph.py          Agent loop: model <-> ToolNode, history trimming
+  agent_loop.py     Bounded model/tool loop and context trimming
+  conversation_store.py  Conversation revisions and review records
+  refunds.py        Refund policy checks, review transitions and receipts
   tools.py          Order, refund, cancellation, policy and escalation tools
   policy.py         Refund and cancellation rules
   service.py        Conversations, ownership, approvals, SQLite persistence
   api.py            FastAPI service
   evaluate.py       Conversation scenarios
   offline_model.py  Rule-based stand-in model
-tests/              24 pytest tests, including a manipulated model that tries to break the rules
+tests/              API, conversation, policy and fault-recovery tests
 data/               Fictional orders, policies and scenarios
 ```
 
@@ -204,7 +204,7 @@ This is a reference implementation. Before running it for real:
 
 - Replace the demo headers with real customer authentication and staff SSO.
 - Connect the tools to your order, payment and CRM systems, with idempotency keys on refunds.
-- Use the Postgres checkpointer and run the approval queue in your helpdesk tool.
+- Use a production database and run the approval queue in your helpdesk tool.
 - Add tracing (LangSmith or OpenTelemetry) and alert on escalations, denied refunds and loop stops.
 - Grow the scenario set from real conversations and run it against the production model in CI.
 

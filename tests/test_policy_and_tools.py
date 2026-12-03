@@ -46,7 +46,6 @@ def test_other_customers_orders_are_invisible():
 
 
 def test_tools_never_expose_the_customer_id_to_the_model(service):
-    tools = {t.name: t for t in service.graph.nodes["tools"].bound.tools_by_name.values()}
-    for tool in tools.values():
+    for tool in service.agent.tools.values():
         assert "customer_id" not in json.dumps(tool.tool_call_schema.model_json_schema())
         assert "config" not in tool.tool_call_schema.model_json_schema().get("properties", {})
