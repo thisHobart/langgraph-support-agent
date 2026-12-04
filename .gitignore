@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 venv/
 .env
+/.model-settings.local.json
+/.model-settings.local.json.*.tmp
 .pytest_cache/
 .ruff_cache/
 dist/

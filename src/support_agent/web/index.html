@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>售后工作台 · 北风骑行</title>
     <link rel="icon" href="/favicon.ico">
-    <link rel="stylesheet" href="/static/styles.css">
-    <script defer src="/static/app.js?v=6"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=2">
+    <script defer src="/static/app.js?v=10"></script>
   </head>
   <body>
     <aside class="sidebar">
@@ -116,30 +116,22 @@
         <header class="page-header">
           <div>
             <h1>模型服务配置</h1>
-            <p>保存后，新发送的消息使用所选模型。服务重启后恢复启动配置。</p>
+            <p>保存后立即生效，服务重启时会自动加载上次保存的配置。</p>
           </div>
         </header>
         <form id="model-form" class="card model-form" novalidate>
-          <div class="model-row">
-            <label for="model-staff-key">审核员密钥</label>
-            <div class="model-controls">
-              <input id="model-staff-key" type="password" autocomplete="off" placeholder="输入审核员密钥">
-              <button id="load-model-settings" type="button" class="button subtle">读取当前配置</button>
-            </div>
-          </div>
           <p id="active-model-settings" class="model-help" role="status" hidden></p>
           <div class="model-row">
             <label for="model-provider">服务商</label>
             <select id="model-provider">
-              <option value="offline">本地离线</option>
-              <option value="openai">OpenAI / 兼容接口</option>
-              <option id="model-azure-option" value="azure" hidden disabled>Azure OpenAI（启动配置）</option>
+              <option value="openai">第三方接口</option>
+              <option value="deepseek" data-base-url="https://api.deepseek.com" data-model="deepseek-flash">DeepSeek 官方接口</option>
             </select>
           </div>
-          <div id="openai-model-fields" class="model-fields" hidden>
+          <div class="model-fields">
             <div class="model-row">
               <label for="model-base-url">接口地址</label>
-              <input id="model-base-url" type="url" maxlength="2000" placeholder="https://api.openai.com/v1" spellcheck="false">
+              <input id="model-base-url" type="url" maxlength="2000" placeholder="填写服务商提供的 Base URL" spellcheck="false">
             </div>
             <div class="model-row">
               <label for="model-api-key">API 密钥</label>
@@ -150,7 +142,13 @@
             </div>
             <div class="model-row">
               <label for="model-id">模型</label>
-              <input id="model-id" type="text" maxlength="200" placeholder="填写服务商提供的模型 ID" value="gpt-4o-mini" spellcheck="false">
+              <div class="model-choice">
+                <div class="model-controls">
+                  <input id="model-id" type="text" maxlength="200" placeholder="填写服务商提供的模型 ID" spellcheck="false">
+                  <button id="fetch-models" type="button" class="button subtle">获取模型</button>
+                </div>
+                <select id="available-models" aria-label="可用模型" hidden></select>
+              </div>
             </div>
           </div>
           <p id="model-error" class="feedback error" role="alert" hidden></p>

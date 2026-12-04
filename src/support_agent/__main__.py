@@ -14,7 +14,7 @@ from support_agent.service import SupportService
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chat with the support agent.")
     parser.add_argument("--customer", default="C100", help="customer id (C100 or C200 in the sample data)")
-    parser.add_argument("--provider", help="offline | openai | azure")
+    parser.add_argument("--provider", help="offline | openai | deepseek | azure")
     args = parser.parse_args()
 
     service = SupportService(model=get_model(args.provider))

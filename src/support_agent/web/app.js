@@ -73,6 +73,7 @@ function chooseTab(tab) {
     byId(item.getAttribute("aria-controls")).hidden = !active;
   }
   if (!customerPanel.hidden) void refreshConversation();
+  if (tab.id === "model-tab" && !currentModelSettings) void manageModelSettings("load");
 }
 
 for (const tab of tabs) {
@@ -376,90 +377,126 @@ staffKey.addEventListener("input", () => {
 });
 
 const modelForm = byId("model-form");
-const modelStaffKey = byId("model-staff-key");
 const modelProvider = byId("model-provider");
 const modelBaseUrl = byId("model-base-url");
 const modelApiKey = byId("model-api-key");
 const modelId = byId("model-id");
 const modelKeyVisibility = byId("show-model-key");
-const modelActions = ["load-model-settings", "test-model-settings", "save-model-settings"];
+const fetchModelsButton = byId("fetch-models");
+const availableModels = byId("available-models");
+const testModelButton = byId("test-model-settings");
+const saveModelButton = byId("save-model-settings");
+let currentModelSettings = null;
 
-function updateModelFields() {
-  byId("openai-model-fields").hidden = modelProvider.value !== "openai";
-  const startupOnly = modelProvider.value === "azure";
-  byId("test-model-settings").disabled = startupOnly;
-  byId("save-model-settings").disabled = startupOnly;
-}
-
-function renderModelSettings(settings) {
-  byId("model-azure-option").hidden = settings.provider !== "azure";
-  modelProvider.value = settings.provider;
-  modelBaseUrl.value = settings.base_url;
-  modelId.value = settings.model || "gpt-4o-mini";
+function showProviderFields() {
+  const option = modelProvider.selectedOptions[0];
+  const saved = currentModelSettings?.provider === option.value ? currentModelSettings : null;
+  modelBaseUrl.value = option.dataset.baseUrl ?? saved?.base_url ?? "";
+  modelBaseUrl.readOnly = Boolean(option.dataset.baseUrl);
+  modelId.value = saved?.model || option.dataset.model || "";
   modelApiKey.value = "";
   modelApiKey.type = "password";
   modelKeyVisibility.checked = false;
-  modelApiKey.placeholder = settings.has_api_key ? "同一接口地址可留空，继续使用已配置的密钥" : "输入模型服务的 API 密钥";
-  const active = settings.provider === "offline" ? "本地离线" : settings.model || "Azure OpenAI";
-  notice("active-model-settings", "当前使用：" + active);
+  modelApiKey.placeholder = saved?.has_api_key ? "同一接口地址可留空，继续使用已配置的密钥" : "输入模型服务的 API 密钥";
+}
+
+function renderModelSettings(settings) {
+  currentModelSettings = settings;
+  const option = Array.from(modelProvider.options).find((item) => item.value === settings.provider);
+  if (option) modelProvider.value = option.value;
+  showProviderFields();
+  const active = option?.text ?? (settings.provider === "offline" ? "本地离线" : "Azure OpenAI");
+  notice("active-model-settings", "当前使用：" + active + (settings.model ? " · " + settings.model : ""));
+}
+
+function showModelOptions(models) {
+  const placeholder = element("option", "从列表选择模型");
+  placeholder.value = "";
+  const options = models.map((id) => {
+    const option = element("option", id);
+    option.value = id;
+    return option;
+  });
+  availableModels.replaceChildren(placeholder, ...options);
+  availableModels.hidden = !models.length;
 }
 
 async function manageModelSettings(action) {
+  if (modelForm.getAttribute("aria-busy") === "true") return;
   notice("model-error");
   notice("model-result");
-  const key = modelStaffKey.value;
-  if (!key.trim()) {
-    notice("model-error", "请输入审核员密钥。");
-    modelStaffKey.focus();
+  if (action !== "load" && modelProvider.value === "openai" && !modelBaseUrl.value.trim()) {
+    notice("model-error", "请输入第三方接口地址。");
+    modelBaseUrl.focus();
     return;
   }
-  const headers = { "X-Staff-Key": key };
-  const openai = modelProvider.value === "openai";
   const body = action === "load" ? undefined : {
     provider: modelProvider.value,
-    base_url: openai ? modelBaseUrl.value : "",
-    api_key: openai ? modelApiKey.value : "",
-    model: openai ? modelId.value : "",
+    base_url: modelBaseUrl.value,
+    api_key: modelApiKey.value,
+    model: modelId.value,
   };
-  const controls = [modelStaffKey, modelProvider, modelBaseUrl, modelApiKey, modelId, modelKeyVisibility];
+  const controls = [
+    modelProvider, modelBaseUrl, modelApiKey, modelId, modelKeyVisibility,
+    fetchModelsButton, availableModels, testModelButton, saveModelButton,
+  ];
   controls.forEach((control) => { control.disabled = true; });
-  modelActions.forEach((id) => { byId(id).disabled = true; });
   modelForm.setAttribute("aria-busy", "true");
+  if (action === "load") notice("active-model-settings", "正在加载配置…");
   if (action === "test") notice("model-result", "正在测试连接…");
+  if (action === "models") {
+    showModelOptions([]);
+    notice("model-result", "正在获取模型列表…");
+  }
   try {
-    const result = await api(action === "test" ? "/model-settings/test" : "/model-settings", headers, body);
-    if (action === "test") notice("model-result", result.message);
-    else {
+    const path = action === "test" || action === "models" ? `/model-settings/${action}` : "/model-settings";
+    const result = await api(path, {}, body);
+    if (action === "test") {
+      notice("model-result", result.message);
+    } else if (action === "models") {
+      showModelOptions(result.models);
+      const message = result.models.length ? `已获取 ${result.models.length} 个模型，可从列表选择或手动输入。` :
+        "接口未返回模型，可以手动输入模型 ID。";
+      notice("model-result", message);
+    } else {
       renderModelSettings(result);
       if (action === "save") notice("model-result", "已保存。下一条消息会使用这个配置。");
     }
   } catch (error) {
     notice("model-result");
-    const message = error.status === 401 ? "审核员密钥不正确，请核对后重试。" : error.message;
+    if (action === "load") notice("active-model-settings");
+    const message = error.status === 404 ? "本地后端缺少模型配置接口，请重启工作台服务后刷新页面。" : error.message;
     notice("model-error", message);
   } finally {
     modelForm.setAttribute("aria-busy", "false");
     controls.forEach((control) => { control.disabled = false; });
-    byId("load-model-settings").disabled = false;
-    updateModelFields();
   }
 }
 
-for (const field of [modelStaffKey, modelProvider, modelBaseUrl, modelApiKey, modelId]) {
+for (const field of [modelProvider, modelBaseUrl, modelApiKey, modelId]) {
   field.addEventListener("input", () => {
     notice("model-error");
     notice("model-result");
   });
 }
-modelProvider.addEventListener("change", updateModelFields);
+modelProvider.addEventListener("change", () => {
+  showProviderFields();
+  showModelOptions([]);
+});
+for (const field of [modelBaseUrl, modelApiKey]) {
+  field.addEventListener("input", () => showModelOptions([]));
+}
+availableModels.addEventListener("change", () => {
+  if (!availableModels.value) return;
+  modelId.value = availableModels.value;
+  availableModels.value = "";
+});
 modelKeyVisibility.addEventListener("change", () => { modelApiKey.type = modelKeyVisibility.checked ? "text" : "password"; });
-byId("load-model-settings").addEventListener("click", () => void manageModelSettings("load"));
-byId("test-model-settings").addEventListener("click", () => void manageModelSettings("test"));
+fetchModelsButton.addEventListener("click", () => void manageModelSettings("models"));
+testModelButton.addEventListener("click", () => void manageModelSettings("test"));
 modelForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (modelForm.getAttribute("aria-busy") !== "true" && !byId("save-model-settings").disabled) {
-    void manageModelSettings("save");
-  }
+  if (!saveModelButton.disabled) void manageModelSettings("save");
 });
 
 loadCustomer();

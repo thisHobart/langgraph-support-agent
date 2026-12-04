@@ -127,6 +127,7 @@ select { padding-right: 26px; }
 
 .model-form { max-width: 690px; display: grid; gap: 17px; padding: clamp(16px, 3vw, 25px); }
 .model-fields { display: grid; gap: 17px; }
+.model-choice { display: grid; gap: 8px; min-width: 0; }
 .model-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 10px; }
 .model-row > label, .model-show-key { color: var(--muted); font-size: .83rem; font-weight: 600; }
 .model-controls { display: flex; gap: 8px; align-items: center; }

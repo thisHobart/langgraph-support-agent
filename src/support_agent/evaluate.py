@@ -94,7 +94,7 @@ def summarize(results: list[dict]) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate the support agent on conversation scenarios.")
-    parser.add_argument("--provider", help="offline | openai | azure")
+    parser.add_argument("--provider", help="offline | openai | deepseek | azure")
     parser.add_argument("--json", action="store_true", help="Write a machine-readable report to stdout")
     args = parser.parse_args()
     results = run_scenarios(args.provider)
