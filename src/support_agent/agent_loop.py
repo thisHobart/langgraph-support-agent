@@ -13,6 +13,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, ToolException
 from pydantic import ValidationError
 
+from support_agent.language import uses_chinese
 from support_agent.tools import CancelRequest, EscalationRequest, RefundRequest
 
 MAX_HISTORY_MESSAGES = 40
@@ -53,7 +54,7 @@ class AgentLoop:
 
     def run(self, history: list[BaseMessage], message: str, customer_id: str, customer_name: str) -> AgentTurn:
         turn = AgentTurn(messages=[HumanMessage(message)], tools_used=[])
-        config: RunnableConfig = {"configurable": {"customer_id": customer_id}}
+        config: RunnableConfig = {"configurable": {"customer_id": customer_id, "chinese": uses_chinese(message)}}
         system = SystemMessage(SYSTEM_PROMPT.format(customer_name=customer_name))
         steps = 0
         while steps < MAX_STEPS_PER_TURN:

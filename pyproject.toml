@@ -27,7 +27,7 @@ support-agent = "support_agent.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-support_agent = ["web/*.html", "web/*.css", "web/*.js"]
+support_agent = ["web/*.html", "web/*.css", "web/*.js", "web/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

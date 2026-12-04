@@ -124,6 +124,21 @@ select { padding-right: 26px; }
 .subtle { color: var(--ink); background: #fff; border-color: var(--line); }
 .subtle:enabled:hover { background: var(--soft); }
 .decline { color: var(--error); border-color: #ecbbc4; background: #fff; }
+
+.model-form { max-width: 690px; display: grid; gap: 17px; padding: clamp(16px, 3vw, 25px); }
+.model-fields { display: grid; gap: 17px; }
+.model-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 10px; }
+.model-row > label, .model-show-key { color: var(--muted); font-size: .83rem; font-weight: 600; }
+.model-controls { display: flex; gap: 8px; align-items: center; }
+.model-controls > input { flex: 1; width: 0; }
+.model-show-key { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.model-show-key input { accent-color: var(--accent); }
+.model-help { color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
+.model-actions { justify-content: space-between; }
+
+@media (max-width: 500px) {
+  .model-row { grid-template-columns: 1fr; gap: 5px; }
+}
 .decline:enabled:hover { background: #fff0f2; }
 .chat-body {
   display: flex;

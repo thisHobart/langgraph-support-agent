@@ -3,15 +3,16 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>售后工作台 · Nordwind</title>
+    <title>售后工作台 · 北风骑行</title>
+    <link rel="icon" href="/favicon.ico">
     <link rel="stylesheet" href="/static/styles.css">
-    <script defer src="/static/app.js"></script>
+    <script defer src="/static/app.js?v=6"></script>
   </head>
   <body>
     <aside class="sidebar">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">N</span>
-        <div><strong>Nordwind</strong><span>售后工作台</span></div>
+        <span class="brand-mark" aria-hidden="true">北</span>
+        <div><strong>北风骑行</strong><span>售后工作台</span></div>
       </div>
       <nav role="tablist" aria-label="工作区" aria-orientation="vertical" class="tabs">
         <button id="customer-tab" type="button" role="tab" aria-selected="true" aria-controls="customer-panel">
@@ -19,6 +20,9 @@
         </button>
         <button id="staff-tab" type="button" role="tab" aria-selected="false" aria-controls="staff-panel" tabindex="-1">
           退款审批
+        </button>
+        <button id="model-tab" type="button" role="tab" aria-selected="false" aria-controls="model-panel" tabindex="-1">
+          模型服务配置
         </button>
       </nav>
       <div class="sidebar-footer"><span class="demo-dot"></span> 本地演示环境</div>
@@ -32,8 +36,8 @@
           </div>
           <label class="identity">演示客户
             <select id="customer">
-              <option value="C100">Lena Fischer · C100</option>
-              <option value="C200">Tom Berg · C200</option>
+              <option value="C100">莉娜·菲舍尔 · C100</option>
+              <option value="C200">汤姆·贝格 · C200</option>
             </select>
           </label>
         </header>
@@ -51,14 +55,14 @@
             </header>
             <div class="chat-body" id="chat-body">
               <div id="empty-chat" class="empty">
-                <span class="empty-mark" aria-hidden="true">N</span>
+                <span class="empty-mark" aria-hidden="true">北</span>
                 <p>你好，需要什么售后帮助？</p>
                 <small>发一条消息，或者从示例开始。</small>
               </div>
               <ol id="messages" class="messages" aria-label="会话消息" aria-live="polite" hidden></ol>
             </div>
             <div id="approval-banner" class="approval-banner" role="status" hidden></div>
-            <form id="chat-form" class="composer">
+            <form id="chat-form" class="composer" novalidate>
               <label for="message" class="sr-only">消息内容</label>
               <textarea id="message" rows="2" maxlength="2000" placeholder="输入订单号和你的问题…" required></textarea>
               <div class="composer-footer">
@@ -69,7 +73,7 @@
           </article>
           <aside class="card examples">
             <h2>试试这些问题</h2>
-            <p>离线演示使用英文示例，点击后可编辑。</p>
+            <p>点击示例填入消息，发送前可以修改。</p>
             <div class="sample-list">
               <button class="sample" id="refund-example" type="button">
                 <strong>申请退款</strong><small id="refund-example-detail">订单 #1001 · 需人工审批</small>
@@ -89,13 +93,13 @@
         <header class="page-header">
           <div>
             <h1>退款审批</h1>
-            <p>查看待处理退款，提交批准或拒绝决定。</p>
+            <p>核对订单、商品和退款金额后，选择批准或拒绝。</p>
           </div>
         </header>
-        <form id="staff-form" class="card staff-form">
+        <form id="staff-form" class="card staff-form" novalidate>
           <label>审核员密钥<input id="staff-key" type="password" placeholder="输入审核员密钥" required></label>
           <label>审核员姓名<input id="reviewer" type="text" maxlength="100" placeholder="输入姓名" required></label>
-          <button id="load-queue" type="submit" class="button primary">加载待审批</button>
+          <button id="load-queue" type="submit" class="button primary">查看待审批申请</button>
         </form>
         <p id="staff-error" class="feedback error" role="alert" hidden></p>
         <div id="staff-result" class="feedback success" role="status" hidden></div>
@@ -103,9 +107,59 @@
           <div class="queue-header">
             <h2 id="queue-title">待审批申请</h2><span id="queue-count" class="status" hidden></span>
           </div>
-          <div id="queue-empty" class="card queue-empty">填写审核员信息后加载待审批申请。</div>
+          <div id="queue-empty" class="card queue-empty">填写审核员密钥和姓名后，即可查看待审批申请。</div>
           <div id="queue-list" class="queue-list"></div>
         </section>
+      </section>
+
+      <section id="model-panel" role="tabpanel" aria-labelledby="model-tab" hidden>
+        <header class="page-header">
+          <div>
+            <h1>模型服务配置</h1>
+            <p>保存后，新发送的消息使用所选模型。服务重启后恢复启动配置。</p>
+          </div>
+        </header>
+        <form id="model-form" class="card model-form" novalidate>
+          <div class="model-row">
+            <label for="model-staff-key">审核员密钥</label>
+            <div class="model-controls">
+              <input id="model-staff-key" type="password" autocomplete="off" placeholder="输入审核员密钥">
+              <button id="load-model-settings" type="button" class="button subtle">读取当前配置</button>
+            </div>
+          </div>
+          <p id="active-model-settings" class="model-help" role="status" hidden></p>
+          <div class="model-row">
+            <label for="model-provider">服务商</label>
+            <select id="model-provider">
+              <option value="offline">本地离线</option>
+              <option value="openai">OpenAI / 兼容接口</option>
+              <option id="model-azure-option" value="azure" hidden disabled>Azure OpenAI（启动配置）</option>
+            </select>
+          </div>
+          <div id="openai-model-fields" class="model-fields" hidden>
+            <div class="model-row">
+              <label for="model-base-url">接口地址</label>
+              <input id="model-base-url" type="url" maxlength="2000" placeholder="https://api.openai.com/v1" spellcheck="false">
+            </div>
+            <div class="model-row">
+              <label for="model-api-key">API 密钥</label>
+              <div class="model-controls">
+                <input id="model-api-key" type="password" autocomplete="off" maxlength="1000" placeholder="输入模型服务的 API 密钥">
+                <label class="model-show-key"><input id="show-model-key" type="checkbox">显示</label>
+              </div>
+            </div>
+            <div class="model-row">
+              <label for="model-id">模型</label>
+              <input id="model-id" type="text" maxlength="200" placeholder="填写服务商提供的模型 ID" value="gpt-4o-mini" spellcheck="false">
+            </div>
+          </div>
+          <p id="model-error" class="feedback error" role="alert" hidden></p>
+          <p id="model-result" class="feedback success" role="status" hidden></p>
+          <div class="actions model-actions">
+            <button id="test-model-settings" type="button" class="button subtle">测试连接</button>
+            <button id="save-model-settings" type="submit" class="button primary">保存配置</button>
+          </div>
+        </form>
       </section>
     </main>
   </body>

@@ -26,6 +26,7 @@ class Order:
     tracking: str | None = None
     eta: date | None = None
     refunded: Decimal = Decimal("0")
+    item_zh: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class Store:
                 delivered=as_date(o.get("delivered")),
                 tracking=o.get("tracking"),
                 eta=as_date(o.get("eta")),
+                item_zh=o.get("item_zh"),
             )
             for o in raw["orders"]
         }

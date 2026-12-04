@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from support_agent.language import uses_chinese
+
 _WORD = re.compile(r"[a-z]+")
+_ZH_WORDS = ("退货", "退款", "取消", "配送", "物流", "发货", "保修")
 _STOP = {
     "the",
     "a",
@@ -36,6 +39,9 @@ _STOP = {
 
 
 def _terms(text: str) -> set[str]:
+    if uses_chinese(text):
+        text = text.replace("质保", "保修").replace("快递", "物流")
+        return {word for word in _ZH_WORDS if word in text}
     return {w[:6] for w in _WORD.findall(text.lower()) if w not in _STOP}
 
 
@@ -55,5 +61,6 @@ class PolicyBase:
 
     def search(self, query: str, top: int = 2) -> list[tuple[str, str]]:
         wanted = _terms(query)
-        scored = [(len(wanted & _terms(f"{h} {h} {b}")), h, b) for h, b in self.sections]
+        sections = [(h, b) for h, b in self.sections if uses_chinese(h) == uses_chinese(query)]
+        scored = [(len(wanted & _terms(f"{h} {b}")), h, b) for h, b in sections]
         return [(h, b) for score, h, b in sorted(scored, key=lambda s: -s[0]) if score > 0][:top]

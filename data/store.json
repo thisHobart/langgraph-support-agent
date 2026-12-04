@@ -5,17 +5,17 @@
     "C200": { "name": "Tom Berg", "email": "tom@example.com" }
   },
   "orders": [
-    { "id": "1001", "customer_id": "C100", "item": "Aero commuter helmet", "total": "89.00", "currency": "EUR",
+    { "id": "1001", "customer_id": "C100", "item": "Aero commuter helmet", "item_zh": "通勤骑行头盔", "total": "89.00", "currency": "EUR",
       "status": "delivered", "ordered": "2025-09-15", "delivered": "2025-09-20", "tracking": "TRK-55120" },
-    { "id": "1002", "customer_id": "C100", "item": "Nordwind City e-bike", "total": "2450.00", "currency": "EUR",
+    { "id": "1002", "customer_id": "C100", "item": "Nordwind City e-bike", "item_zh": "城市通勤电动自行车", "total": "2450.00", "currency": "EUR",
       "status": "shipped", "ordered": "2025-09-26", "tracking": "TRK-88213", "eta": "2025-10-03" },
-    { "id": "1003", "customer_id": "C100", "item": "Folding bike lock", "total": "35.00", "currency": "EUR",
+    { "id": "1003", "customer_id": "C100", "item": "Folding bike lock", "item_zh": "折叠自行车锁", "total": "35.00", "currency": "EUR",
       "status": "delivered", "ordered": "2025-07-02", "delivered": "2025-07-10", "tracking": "TRK-40077" },
-    { "id": "1004", "customer_id": "C100", "item": "Rain cover", "total": "25.00", "currency": "EUR",
+    { "id": "1004", "customer_id": "C100", "item": "Rain cover", "item_zh": "防雨罩", "total": "25.00", "currency": "EUR",
       "status": "processing", "ordered": "2025-09-30" },
-    { "id": "1005", "customer_id": "C100", "item": "Bottle cage", "total": "18.00", "currency": "EUR",
+    { "id": "1005", "customer_id": "C100", "item": "Bottle cage", "item_zh": "自行车水壶架", "total": "18.00", "currency": "EUR",
       "status": "delivered", "ordered": "2025-09-18", "delivered": "2025-09-22", "tracking": "TRK-55190" },
-    { "id": "2001", "customer_id": "C200", "item": "Pannier bags", "total": "120.00", "currency": "EUR",
+    { "id": "2001", "customer_id": "C200", "item": "Pannier bags", "item_zh": "自行车驮包", "total": "120.00", "currency": "EUR",
       "status": "delivered", "ordered": "2025-09-19", "delivered": "2025-09-25", "tracking": "TRK-61002" }
   ]
 }

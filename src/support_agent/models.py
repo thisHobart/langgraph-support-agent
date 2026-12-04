@@ -8,14 +8,46 @@ SUPPORT_MODEL_PROVIDER = offline (default) | openai | azure
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass, field
 
 from langchain_core.language_models import BaseChatModel
 
 from support_agent.offline_model import OfflineSupportModel
 
+OPENAI_DEFAULT_URL = "https://api.openai.com/v1"
 
-def get_model(provider: str | None = None) -> BaseChatModel:
-    provider = (provider or os.getenv("SUPPORT_MODEL_PROVIDER", "offline")).lower()
+
+class ModelDependencyMissing(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class ModelSettings:
+    provider: str
+    model: str = ""
+    base_url: str = ""
+    api_key: str = field(default="", repr=False)
+
+    @classmethod
+    def from_environment(cls, provider: str | None = None) -> ModelSettings:
+        provider = (provider or os.getenv("SUPPORT_MODEL_PROVIDER", "offline")).lower()
+        if provider == "openai":
+            return cls(
+                provider,
+                os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                os.getenv("OPENAI_API_BASE") or os.getenv("OPENAI_BASE_URL") or OPENAI_DEFAULT_URL,
+                os.getenv("OPENAI_API_KEY", ""),
+            )
+        if provider == "azure":
+            return cls(provider, os.getenv("AZURE_OPENAI_DEPLOYMENT", ""), os.getenv("AZURE_OPENAI_ENDPOINT", ""))
+        return cls(provider)
+
+
+def get_model(
+    provider: str | None = None, *, settings: ModelSettings | None = None, probe: bool = False
+) -> BaseChatModel:
+    settings = settings or ModelSettings.from_environment(provider)
+    provider = settings.provider
 
     if provider == "offline":
         return OfflineSupportModel()
@@ -23,10 +55,17 @@ def get_model(provider: str | None = None) -> BaseChatModel:
     try:
         from langchain_openai import AzureChatOpenAI, ChatOpenAI
     except ImportError as exc:  # pragma: no cover - depends on optional extra
-        raise RuntimeError("Install the OpenAI extra: pip install -e '.[openai]'") from exc
+        raise ModelDependencyMissing("Install the OpenAI extra: pip install -e '.[openai]'") from exc
 
     if provider == "openai":
-        return ChatOpenAI(model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"), temperature=0)
+        options = {"timeout": 10, "max_retries": 0} if probe else {}
+        return ChatOpenAI(
+            model=settings.model,
+            api_key=settings.api_key or None,
+            base_url=settings.base_url or None,
+            temperature=0,
+            **options,
+        )
     if provider == "azure":
         return AzureChatOpenAI(
             azure_deployment=os.environ["AZURE_OPENAI_DEPLOYMENT"],

@@ -17,8 +17,18 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+from support_agent.language import uses_chinese
+
 _ORDER_ID = re.compile(r"(?<!\d)#?(\d{4})(?!\d)")
-_AMOUNT = re.compile(r"(?:€\s*(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur\b|euros?\b))", re.I)
+_AMOUNT = re.compile(r"(?:€\s*(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?)\s*(?:€|eur\b|euros?\b|欧元))", re.I)
+_CHINESE_INTENTS = [
+    ("human", r"转人工|人工客服"),
+    ("policy", r"政策|保修|质保"),
+    ("cancel", r"取消"),
+    ("refund", r"退款|退货|退钱|损坏"),
+    ("track", r"物流|快递|派送|发货|到哪|送到|送达"),
+    ("orders", r"我的订单|订单列表"),
+]
 _INTENTS = [
     ("human", r"\b(human|person|agent|someone|complain|manager|speak to)\b"),
     ("cancel", r"\bcancel"),
@@ -30,6 +40,9 @@ _INTENTS = [
 
 
 def _intent(text: str) -> str | None:
+    for name, pattern in _CHINESE_INTENTS:
+        if re.search(pattern, text):
+            return name
     lower = text.lower()
     if re.search(r"\b(policy|policies|warranty|how long|how many days)\b", lower) and not _ORDER_ID.search(text):
         return "policy"
@@ -74,6 +87,8 @@ class OfflineSupportModel(BaseChatModel):
             amount = _requested_amount(text) or eligibility["max_amount"]
             return _call("request_refund", order_id=eligibility["order_id"], amount=float(amount), reason=text[:200])
 
+        if uses_chinese(text):
+            return AIMessage(content=_reply_chinese(results, intent))
         return AIMessage(content=_reply(results, intent))
 
     @staticmethod
@@ -87,6 +102,8 @@ class OfflineSupportModel(BaseChatModel):
             return _call(tool.get(intent, "get_order"), order_id=order_id)
         if intent in {"orders", "refund", "track", "cancel"}:
             return _call("list_my_orders")
+        if uses_chinese(text):
+            return AIMessage("我可以帮你查询订单和物流、申请退款或取消订单。请告诉我订单号和你遇到的问题。")
         return AIMessage(
             content="I can help with orders, deliveries, refunds and cancellations. "
             "What would you like to do? If it's about an order, please include the order number."
@@ -104,6 +121,44 @@ def _is_json(content: Any) -> bool:
 def _requested_amount(text: str) -> str | None:
     match = _AMOUNT.search(text)
     return (match.group(1) or match.group(2)).replace(",", ".") if match else None
+
+
+def _reply_chinese(results: dict[str, dict], intent: str | None) -> str:
+    if any("error" in result for result in results.values()):
+        return "没有在你的账户中找到该订单，请核对订单号。"
+    if refund := results.get("request_refund"):
+        return f"无法处理退款。{refund['reason']}"
+    if (eligibility := results.get("check_refund_eligibility")) and not eligibility["eligible"]:
+        return f"订单 {eligibility['order_id']} 暂时无法退款。{eligibility['reason']}"
+    if track := results.get("track_shipment"):
+        order = f"订单 {track['order_id']}"
+        if track["status"] == "delivered":
+            return f"{order}已于 {track['delivered']} 送达。"
+        if track["status"] == "shipped":
+            return f"{order}已发货，物流单号为 {track['tracking']}，预计 {track['eta']} 送达。"
+        if track["status"] == "cancelled":
+            return f"{order}已取消。"
+        return f"{order}正在处理，尚未发货。"
+    if order := results.get("get_order"):
+        return f"订单 {order['order_id']} 的商品是 {order['item']}，状态为{_order_status(order['status'])}。"
+    if (orders := results.get("list_my_orders")) is not None:
+        if not orders:
+            return "你的账户暂无订单。"
+        lines = [f"订单 {o['order_id']} · {o['item']}（{_order_status(o['status'])}）" for o in orders]
+        if intent in {"refund", "track", "cancel"}:
+            lines.append("请告诉我你要处理的订单号。")
+        return "\n".join(lines)
+    if policy := results.get("search_policies"):
+        if policy["results"]:
+            return policy["results"][0]["text"]
+        return "没有找到相关条款。需要我帮你联系人工客服吗？"
+    if "cancel_order" in results:
+        return "该订单当前无法取消。只有未发货的订单可以取消。"
+    return "暂时无法完成这个请求，请稍后重试。"
+
+
+def _order_status(status: str) -> str:
+    return {"processing": "处理中", "delivered": "已送达", "shipped": "已发货", "cancelled": "已取消"}[status]
 
 
 def _reply(results: dict[str, dict], intent: str | None) -> str:

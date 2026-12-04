@@ -2,7 +2,6 @@
 
 const byId = (id) => document.getElementById(id);
 const customerPanel = byId("customer-panel");
-const staffPanel = byId("staff-panel");
 const customerSelect = byId("customer");
 const messageInput = byId("message");
 const messageList = byId("messages");
@@ -13,6 +12,14 @@ const queueList = byId("queue-list");
 const staffKey = byId("staff-key");
 const reviewerInput = byId("reviewer");
 const statusLabels = { idle: "新会话", answered: "已有回复", awaiting_approval: "待人工审批" };
+const demoProductNames = Object.entries({
+  "Aero commuter helmet": "通勤骑行头盔",
+  "Nordwind City e-bike": "城市通勤电动自行车",
+  "Folding bike lock": "折叠自行车锁",
+  "Rain cover": "防雨罩",
+  "Bottle cage": "自行车水壶架",
+  "Pannier bags": "自行车驮包",
+});
 
 let customerId = customerSelect.value;
 let threadId = null;
@@ -50,14 +57,21 @@ function element(tag, text, className) {
   return node;
 }
 
+function formatAmount(amount, currency) {
+  return amount + (currency === "EUR" ? " 欧元" : " " + currency);
+}
+
+function localizeProductNames(text) {
+  return demoProductNames.reduce((display, [name, localized]) => display.replaceAll(name, localized), text);
+}
+
 function chooseTab(tab) {
   for (const item of tabs) {
     const active = item === tab;
     item.setAttribute("aria-selected", String(active));
     item.tabIndex = active ? 0 : -1;
+    byId(item.getAttribute("aria-controls")).hidden = !active;
   }
-  customerPanel.hidden = tab.id !== "customer-tab";
-  staffPanel.hidden = tab.id !== "staff-tab";
   if (!customerPanel.hidden) void refreshConversation();
 }
 
@@ -66,7 +80,10 @@ for (const tab of tabs) {
   tab.addEventListener("keydown", (event) => {
     if (!["Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
     event.preventDefault();
-    const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : 1 - tabs.indexOf(tab);
+    const direction = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1;
+    let index = (tabs.indexOf(tab) + direction + tabs.length) % tabs.length;
+    if (event.key === "Home") index = 0;
+    if (event.key === "End") index = tabs.length - 1;
     chooseTab(tabs[index]);
     tabs[index].focus();
   });
@@ -108,7 +125,8 @@ function renderConversation(next) {
     messageList.replaceChildren(...messages.map(({ role, text }) => {
       const isCustomer = role === "customer";
       const item = element("li", "", isCustomer ? "message customer" : "message");
-      item.append(element("span", isCustomer ? "客户" : "售后助手"), element("p", text));
+      const displayed = isCustomer ? text : localizeProductNames(text);
+      item.append(element("span", isCustomer ? "客户" : "售后助手"), element("p", displayed));
       return item;
     }));
     messageList.hidden = !messages.length;
@@ -119,7 +137,7 @@ function renderConversation(next) {
 
   const approval = next?.approval;
   const waiting = approval
-    ? "订单 #" + approval.order_id + " 的 " + approval.amount + " " + approval.currency + " 退款正在等待审批，结果会自动更新。"
+    ? "订单 #" + approval.order_id + " 的 " + formatAmount(approval.amount, approval.currency) + " 退款正在等待审批，结果会自动更新。"
     : "";
   if (approvalBanner.textContent !== waiting) notice("approval-banner", waiting);
   setCustomerBusy(customerBusy);
@@ -176,18 +194,27 @@ function useExample(text) {
   messageInput.focus();
 }
 
+function damagedRefundMessage(orderId) {
+  return "订单 " + orderId + " 收到时商品已损坏，请帮我申请退款。";
+}
+
 byId("refund-example").addEventListener("click", () => {
-  useExample("Refund order " + demoOrder("refund") + ", it arrived broken.");
+  useExample(damagedRefundMessage(demoOrder("refund")));
 });
 byId("order-example").addEventListener("click", () => {
-  useExample("Where is order " + demoOrder("track") + "?");
+  useExample("请问订单 " + demoOrder("track") + " 的物流进度怎么样了？");
 });
-byId("policy-example").addEventListener("click", () => useExample("How long is the warranty on e-bikes?"));
+byId("policy-example").addEventListener("click", () => useExample("请问电动自行车的保修期有多长？"));
 
 byId("chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const message = messageInput.value.trim();
-  if (customerBusy || !message || conversation?.status === "awaiting_approval") return;
+  if (customerBusy || conversation?.status === "awaiting_approval") return;
+  if (!message) {
+    notice("chat-error", "请输入消息后再发送。");
+    messageInput.focus();
+    return;
+  }
   setCustomerBusy(true);
   notice("chat-error");
   try {
@@ -214,6 +241,30 @@ function staffHeaders() {
   return { "X-Staff-Key": staffKey.value };
 }
 
+function staffReviewer() {
+  if (!staffKey.value.trim()) {
+    notice("staff-error", "请输入审核员密钥。");
+    staffKey.focus();
+    return null;
+  }
+  const reviewer = reviewerInput.value.trim();
+  if (!reviewer) {
+    notice("staff-error", "请输入审核员姓名。");
+    reviewerInput.focus();
+    return null;
+  }
+  return reviewer;
+}
+
+function showStaffError(error, fallback) {
+  const messages = {
+    401: "审核员密钥不正确，请核对后重试。",
+    404: "这条申请已不在队列中，请重新查看待审批申请。",
+    422: "提交的信息格式有误，请检查审核员姓名和审批备注。",
+  };
+  notice("staff-error", messages[error.status] ?? fallback);
+}
+
 function setStaffBusy(busy) {
   staffBusy = busy;
   byId("load-queue").disabled = busy;
@@ -226,7 +277,7 @@ function updateQueueSummary() {
   const count = queueList.childElementCount;
   notice("queue-count", queueLoaded ? String(count) : "");
   let emptyMessage = "";
-  if (!count) emptyMessage = queueLoaded ? "目前没有待审批申请。" : "填写审核员信息后加载待审批申请。";
+  if (!count) emptyMessage = queueLoaded ? "目前没有待审批申请。" : "填写审核员密钥和姓名后，即可查看待审批申请。";
   notice("queue-empty", emptyMessage);
 }
 
@@ -236,15 +287,16 @@ function approvalCard(request) {
   const title = element("div", "");
   title.append(
     element("h3", "订单 #" + request.order_id),
-    element("p", request.item + " · 客户 " + request.customer_id),
+    element("p", "商品：" + (request.item_zh ?? request.item) + " · 客户编号：" + request.customer_id),
   );
-  header.append(title, element("span", request.amount + " " + request.currency, "amount"));
+  header.append(title, element("span", formatAmount(request.amount, request.currency), "amount"));
 
   const form = element("form", "", "decision");
   const label = element("label", "审批备注（选填）");
   const note = document.createElement("textarea");
   note.rows = 2;
   note.maxLength = 500;
+  note.placeholder = "可填写批准或拒绝的原因";
   label.append(note);
 
   const actions = element("div", "", "actions");
@@ -260,17 +312,16 @@ function approvalCard(request) {
     }
   });
 
-  card.append(header, element("p", "申请原因：" + request.reason, "reason"), form);
+  const oldExample = "Refund order " + request.order_id + ", it arrived broken.";
+  const reason = request.reason === oldExample ? damagedRefundMessage(request.order_id) : request.reason;
+  card.append(header, element("p", "申请原因：" + reason, "reason"), form);
   return card;
 }
 
 async function resolveApproval(request, approved, note, card) {
-  const reviewer = reviewerInput.value.trim();
-  if (staffBusy || !byId("staff-form").reportValidity()) return;
-  if (!reviewer) {
-    notice("staff-error", "请输入审核员姓名。");
-    return;
-  }
+  if (staffBusy) return;
+  const reviewer = staffReviewer();
+  if (!reviewer) return;
   setStaffBusy(true);
   notice("staff-error");
   notice("staff-result");
@@ -285,10 +336,15 @@ async function resolveApproval(request, approved, note, card) {
       card.remove();
     }
     updateQueueSummary();
-    const reply = result.reply ? "\n" + result.reply : "";
-    notice("staff-result", "订单 #" + request.order_id + " 已提交审批决定。" + reply);
+    const amount = formatAmount(request.amount, request.currency);
+    const outcomes = {
+      refunded: "已批准退款，退款金额为 " + amount + "。",
+      denied: "退款申请已拒绝。",
+      rejected: "退款未执行。请核对订单状态。",
+    };
+    notice("staff-result", "订单 #" + request.order_id + "：" + (outcomes[result.review_outcome] ?? "审批决定已提交。"));
   } catch (error) {
-    notice("staff-error", error.status === 404 ? "这条申请已不在队列中，请重新加载待审批。" : error.message);
+    showStaffError(error, "暂时无法确认审批结果。请重新查看待审批申请，再核对客户会话。");
   } finally {
     setStaffBusy(false);
   }
@@ -296,7 +352,7 @@ async function resolveApproval(request, approved, note, card) {
 
 byId("staff-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (staffBusy) return;
+  if (staffBusy || !staffReviewer()) return;
   setStaffBusy(true);
   notice("staff-error");
   try {
@@ -305,7 +361,7 @@ byId("staff-form").addEventListener("submit", async (event) => {
     queueLoaded = true;
     updateQueueSummary();
   } catch (error) {
-    notice("staff-error", error.status === 401 ? "审核员密钥无效。" : error.message);
+    showStaffError(error, "无法读取待审批申请，请稍后重试。");
   } finally {
     setStaffBusy(false);
   }
@@ -317,6 +373,93 @@ staffKey.addEventListener("input", () => {
   notice("staff-result");
   notice("staff-error");
   updateQueueSummary();
+});
+
+const modelForm = byId("model-form");
+const modelStaffKey = byId("model-staff-key");
+const modelProvider = byId("model-provider");
+const modelBaseUrl = byId("model-base-url");
+const modelApiKey = byId("model-api-key");
+const modelId = byId("model-id");
+const modelKeyVisibility = byId("show-model-key");
+const modelActions = ["load-model-settings", "test-model-settings", "save-model-settings"];
+
+function updateModelFields() {
+  byId("openai-model-fields").hidden = modelProvider.value !== "openai";
+  const startupOnly = modelProvider.value === "azure";
+  byId("test-model-settings").disabled = startupOnly;
+  byId("save-model-settings").disabled = startupOnly;
+}
+
+function renderModelSettings(settings) {
+  byId("model-azure-option").hidden = settings.provider !== "azure";
+  modelProvider.value = settings.provider;
+  modelBaseUrl.value = settings.base_url;
+  modelId.value = settings.model || "gpt-4o-mini";
+  modelApiKey.value = "";
+  modelApiKey.type = "password";
+  modelKeyVisibility.checked = false;
+  modelApiKey.placeholder = settings.has_api_key ? "同一接口地址可留空，继续使用已配置的密钥" : "输入模型服务的 API 密钥";
+  const active = settings.provider === "offline" ? "本地离线" : settings.model || "Azure OpenAI";
+  notice("active-model-settings", "当前使用：" + active);
+}
+
+async function manageModelSettings(action) {
+  notice("model-error");
+  notice("model-result");
+  const key = modelStaffKey.value;
+  if (!key.trim()) {
+    notice("model-error", "请输入审核员密钥。");
+    modelStaffKey.focus();
+    return;
+  }
+  const headers = { "X-Staff-Key": key };
+  const openai = modelProvider.value === "openai";
+  const body = action === "load" ? undefined : {
+    provider: modelProvider.value,
+    base_url: openai ? modelBaseUrl.value : "",
+    api_key: openai ? modelApiKey.value : "",
+    model: openai ? modelId.value : "",
+  };
+  const controls = [modelStaffKey, modelProvider, modelBaseUrl, modelApiKey, modelId, modelKeyVisibility];
+  controls.forEach((control) => { control.disabled = true; });
+  modelActions.forEach((id) => { byId(id).disabled = true; });
+  modelForm.setAttribute("aria-busy", "true");
+  if (action === "test") notice("model-result", "正在测试连接…");
+  try {
+    const result = await api(action === "test" ? "/model-settings/test" : "/model-settings", headers, body);
+    if (action === "test") notice("model-result", result.message);
+    else {
+      renderModelSettings(result);
+      if (action === "save") notice("model-result", "已保存。下一条消息会使用这个配置。");
+    }
+  } catch (error) {
+    notice("model-result");
+    const message = error.status === 401 ? "审核员密钥不正确，请核对后重试。" : error.message;
+    notice("model-error", message);
+  } finally {
+    modelForm.setAttribute("aria-busy", "false");
+    controls.forEach((control) => { control.disabled = false; });
+    byId("load-model-settings").disabled = false;
+    updateModelFields();
+  }
+}
+
+for (const field of [modelStaffKey, modelProvider, modelBaseUrl, modelApiKey, modelId]) {
+  field.addEventListener("input", () => {
+    notice("model-error");
+    notice("model-result");
+  });
+}
+modelProvider.addEventListener("change", updateModelFields);
+modelKeyVisibility.addEventListener("change", () => { modelApiKey.type = modelKeyVisibility.checked ? "text" : "password"; });
+byId("load-model-settings").addEventListener("click", () => void manageModelSettings("load"));
+byId("test-model-settings").addEventListener("click", () => void manageModelSettings("test"));
+modelForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (modelForm.getAttribute("aria-busy") !== "true" && !byId("save-model-settings").disabled) {
+    void manageModelSettings("save");
+  }
 });
 
 loadCustomer();

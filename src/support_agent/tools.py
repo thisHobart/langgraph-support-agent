@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
 
+from support_agent.language import chinese_amount
 from support_agent.policies_kb import PolicyBase
 from support_agent.policy import PolicyConfig, can_cancel, needs_approval, refund_eligibility
 from support_agent.store import Order, Store
@@ -31,13 +32,17 @@ class EscalationRequest:
     summary: str
 
 
-def refund_rejection(order: Order, amount: Decimal, store: Store, policy: PolicyConfig) -> str | None:
+def refund_rejection(
+    order: Order, amount: Decimal, store: Store, policy: PolicyConfig, *, chinese: bool = False
+) -> str | None:
     if not amount.is_finite() or amount <= 0:
-        return "The refund amount must be a positive, finite amount."
-    eligibility = refund_eligibility(order, store.today, policy)
+        return "退款金额必须是大于零的有效金额。" if chinese else "The refund amount must be a positive, finite amount."
+    eligibility = refund_eligibility(order, store.today, policy, chinese=chinese)
     if not eligibility.eligible:
         return eligibility.reason
     if amount > eligibility.max_amount:
+        if chinese:
+            return f"最多可退款 {chinese_amount(eligibility.max_amount, order.currency)}。"
         return f"The most that can be refunded is {eligibility.max_amount}."
     return None
 
@@ -106,7 +111,8 @@ def make_tools(store: Store, policies: PolicyBase, policy: PolicyConfig) -> list
         order = store.order_for(_customer(config), order_id)
         if not order:
             return _not_found(order_id)
-        result = refund_eligibility(order, store.today, policy)
+        chinese = (config.get("configurable") or {}).get("chinese", False)
+        result = refund_eligibility(order, store.today, policy, chinese=chinese)
         return _json(
             order_id=order.id,
             item=order.item,
@@ -125,11 +131,13 @@ def make_tools(store: Store, policies: PolicyBase, policy: PolicyConfig) -> list
         order = store.order_for(_customer(config), order_id)
         if not order:
             return _not_found(order_id), None
+        chinese = (config.get("configurable") or {}).get("chinese", False)
         try:
             value = Decimal(str(amount)).quantize(Decimal("0.01"))
         except InvalidOperation:
-            return _json(status="rejected", reason=f"'{amount}' is not a valid amount."), None
-        rejection = refund_rejection(order, value, store, policy)
+            reason = "请输入有效的退款金额。" if chinese else f"'{amount}' is not a valid amount."
+            return _json(status="rejected", reason=reason), None
+        rejection = refund_rejection(order, value, store, policy, chinese=chinese)
         if rejection:
             return _json(status="rejected", reason=rejection), None
         return "", RefundRequest(order.id, value, reason[:500])
